@@ -61,6 +61,8 @@ jobs:
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest
           image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed mock-comms:local
       - name: Compose smoke test
+        id: smoke
+        id: smoke
         run: |
           sh scripts/generate-env.sh
           docker compose up -d --build
@@ -69,5 +71,5 @@ jobs:
             -H "Authorization: Bearer $SEED_API_KEY" http://localhost:3000/metrics
           curl --fail -H "Authorization: Bearer $SEED_API_KEY" -H 'Content-Type: application/json' \
             -d '{"from":"+14155550100","to":"+14155550101"}' http://localhost:3000/calls
-      - if: failure()
+      - if: failure() && steps.smoke.conclusion == 'failure'
         run: docker compose logs
