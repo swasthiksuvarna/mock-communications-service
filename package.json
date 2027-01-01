@@ -17,8 +17,9 @@
     "check": "npm run format:check && npm run lint && npm run typecheck && npm run test:coverage",
     "dev:api": "tsx watch src/main/api.ts",
     "dev:worker": "tsx watch src/main/worker.ts",
-    "migrate": "node dist/main/migrate.js",
-    "migrate:down": "node dist/main/migrate.js down",
+    "migrate": "alembic -c db/alembic.ini upgrade head",
+    "migrate:down": "alembic -c db/alembic.ini downgrade -1",
+    "bootstrap": "node dist/main/bootstrap.js",
     "start:api": "node dist/main/api.js",
     "start:worker": "node dist/main/worker.js"
   },

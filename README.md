@@ -1,7 +1,7 @@
 # Mock Communications Service
 
 Async REST + WebSocket service that simulates a calling platform.
-Node.js 22, TypeScript, Express, BullMQ, Redis, PostgreSQL, S3 (S3Mock locally).
+Node.js 22, TypeScript, Express, BullMQ, Alembic, Redis, PostgreSQL, S3 (S3Mock locally).
 
 ## Run
 
@@ -94,19 +94,19 @@ every 5s    -> reconciler re-queues overdue calls
 
 ## Database and migrations
 
-TypeORM with versioned, reversible migrations. `synchronize` is off, so the schema only changes through a migration.
+Alembic owns the schema (`db/`). The Node service only maps to it.
 
-| Stage | How |
+| Task | Command (needs `pip install -r db/requirements.txt` and `DATABASE_URL`) |
 |---|---|
-| Author | Change the entity, add `migrations/<timestamp>-<name>.ts` with `up` and `down`, register it in `data-source.ts` |
-| Apply | `npm run migrate` (Compose runs it before the API and worker start) |
-| Revert | `npm run migrate:down` reverts the latest one. It drops data, so use it in development |
-| Concurrency | A PostgreSQL advisory lock serialises deployers; each migration has its own transaction |
-| Privileges | Migrations run as the owner; services connect as `comms_app` (no DDL, no delete) |
+| Apply | `alembic -c db/alembic.ini upgrade head` |
+| Revert one | `alembic -c db/alembic.ini downgrade -1` |
+| Current revision, history | `alembic -c db/alembic.ini current`, `... history` |
+| New revision | `alembic -c db/alembic.ini revision --rev-id 0003 -m "description"` |
 
-Zero-downtime changes use expand and contract across releases: add a nullable column, deploy code that writes
-both, backfill in batches, switch reads, then drop the old column. On large tables, create indexes with
-`CREATE INDEX CONCURRENTLY` in a migration that sets `transaction = false`.
+Compose runs `migrate` (Alembic), then `bootstrap` (application role and demo key), then the services.
+Applied revisions are tracked in `alembic_version`. An advisory lock serialises deployers. Revisions are
+hand-written, never edited after release, and follow expand then contract. Update the TypeORM entity in the
+same change. `downgrade` drops data, so keep it for development.
 
 Access paths: primary key on `calls.id`, unique index on `api_clients.key_hash`, `(api_client_id, created_at)`
 for the foreign key. No joins and no per-row queries. PostgreSQL stores the latest state of each call; the

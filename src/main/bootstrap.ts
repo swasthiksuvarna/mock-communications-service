@@ -4,7 +4,7 @@ import { ApiClientEntity } from '../infrastructure/database/entities/api-client.
 import { resolveSecrets } from '../infrastructure/secrets';
 import { hashApiKey } from '../interfaces/auth/api-key';
 
-const LOCK_ID = 727_001;
+const LOCK_ID = 727_002;
 
 const env = z
   .object({
@@ -17,7 +17,7 @@ const env = z
   })
   .parse(resolveSecrets(process.env));
 
-/** `migrate` applies pending migrations; `migrate down` reverts the latest one. */
+/** Data setup that runs after `alembic upgrade head`: the application role and the demo client. */
 async function main(): Promise<void> {
   const dataSource = createDataSource({
     url: env.DATABASE_URL,
@@ -28,14 +28,7 @@ async function main(): Promise<void> {
   await dataSource.initialize();
   const lock = dataSource.createQueryRunner();
   try {
-    // Serialises concurrent deployers.
     await lock.query('SELECT pg_advisory_lock($1)', [LOCK_ID]);
-    if (process.argv[2] === 'down') {
-      await dataSource.undoLastMigration();
-      return;
-    }
-    const applied = await dataSource.runMigrations({ transaction: 'each' });
-    console.log(`migrations applied: ${applied.map((m) => m.name).join(', ') || 'none'}`);
     await grantApplicationRole();
     await seedClient();
   } finally {

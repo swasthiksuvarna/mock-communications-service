@@ -2,7 +2,7 @@
 title: "Mock Communications Service: design note"
 ---
 
-Repository: [REPOSITORY_URL]
+Repository: https://github.com/swasthiksuvarna/mock-communications-service
 
 # 1. Requirement and approach
 
@@ -82,15 +82,16 @@ JSON logs with one line per request: request id, client id, method, path, status
 
 # 9. Schema versioning
 
-The brief's stack is Node.js, so TypeORM migrations play the role Alembic has in Python.
+Alembic owns the schema in `db/`, independently of the Node service.
 
-| Alembic | Here |
-|---|---|
-| Revision file with `upgrade` and `downgrade` | Timestamped migration with `up` and `down` |
-| `alembic_version` table | `migrations` table |
-| `upgrade head`, `downgrade -1` | `npm run migrate`, `npm run migrate:down` |
+| Revision | Change | Reverses with |
+|---|---|---|
+| `0001` | `api_clients` and its constraints | drop table |
+| `0002` | `calls`, foreign key, checks and index | drop table |
 
-Migrations are committed, never edited after release, run once before a rollout under an advisory lock, and follow expand then contract. Apply, revert and re-apply were tested, with no difference between entities and schema.
+Applied revisions are tracked in `alembic_version`. Compose runs `alembic upgrade head` before a bootstrap step that creates the application role and demo key. An advisory lock serialises deployers, each run is one transaction, and changes follow expand then contract.
+
+Trade-off: Alembic adds a Python toolchain to a Node project, and TypeORM entities must be kept in step by hand. In return, schema history is explicit and separate from application releases.
 
 # 10. HIPAA and GDPR
 
@@ -108,8 +109,99 @@ Phone numbers, metadata and recordings are personal data, and health information
 | HIPAA specifics | None | Business associate agreement, eligible services only, risk analysis, audit trail |
 | Residency | Region is a setting | A decision per tenant |
 
-# 11. Verification and limits
+# 11. Codebase map
+
+| Path | Responsibility |
+|---|---|
+| `src/domain/calling` | `Call` aggregate, status transition table, E.164 rule, domain event, typed errors |
+| `src/domain/access` | API client and its call limits |
+| `src/application/ports.ts` | Contracts the use cases depend on |
+| `src/application/use-cases` | One class per business operation |
+| `src/application/timing-policy.ts` | How long a call stays in each state |
+| `src/infrastructure/redis` | Live store, Lua scripts, outbox, metrics, event stream, limiter, auth throttle |
+| `src/infrastructure/database` | TypeORM data source, mappings, repositories |
+| `src/infrastructure/queue` | BullMQ scheduler and recording queue |
+| `src/infrastructure/storage` | S3 upload, file validation, signed URLs |
+| `src/interfaces/http` | App, routes, middleware, schemas, presenters, probes |
+| `src/interfaces/ws`, `worker`, `auth` | WebSocket gateway and tickets, job consumers, authentication |
+| `src/main` | Composition roots: `api`, `worker`, `bootstrap` |
+| `db` | Alembic environment and revisions |
+
+# 12. Request and job flows
+
+**Create a call**
+
+1. Security headers, request id, request logger and compression are applied.
+2. The Bearer key is hashed and looked up (cached for 30s); the per-key request limit is checked.
+3. The body and `Idempotency-Key` are validated.
+4. `InitiateCall` builds the `Call` and decides the outcome once, so retries cannot change the path.
+5. One Lua script checks idempotency, CPS and concurrency, writes the call and its first event, marks it for persistence and publishes.
+6. The next transition is queued. If queuing fails, the reconciler picks the call up.
+
+**Advance a call:** `AdvanceCall` loads it, asks the aggregate for the next state, commits with compare-and-set on the expected status, then queues what comes next. A retry after a crash only queues the follow-up.
+
+**Watch a call:** the gateway verifies the ticket or key, subscribes, replays history, then sends live events in version order. Slow consumers and dead sockets are closed.
+
+**Record a call:** on completion a job validates the file, uploads it and attaches the key once.
+
+**Persist:** every 2s changed calls are read in a pipeline, upserted in one statement where the stored version is older, then acknowledged. A backlog is drained in up to 20 rounds of 500.
+
+# 13. Data model and indexing
+
+| Store | Contents |
+|---|---|
+| PostgreSQL `api_clients` | Name, key hash (unique), limits, active flag |
+| PostgreSQL `calls` | Numbers, metadata, outcome, status, version, recording key, timestamps |
+| Redis per call | State hash and event list |
+| Redis per API key | Active calls set, one-second rate window, request counter, idempotency keys |
+| Redis global | Due index, persistence outbox, counters, event channel |
+
+Reads are by primary key or unique key. There are no joins and no per-row queries. The index on `(api_client_id, created_at)` backs the foreign key.
+
+# 14. Concurrency, consistency and failure handling
+
+| Risk | Strategy |
+|---|---|
+| Parallel requests exceed a limit | Check and create in one Lua script |
+| Client retries a request | `Idempotency-Key` with a body fingerprint, kept 24h |
+| Job delivered twice | Deterministic job id and compare-and-set |
+| Crash between commit and queue | Reconciler every 5s re-queues overdue calls |
+| Job fails | 5 attempts with exponential backoff, then the reconciler |
+| Older write overwrites newer | Version guard on the upsert |
+| Database unavailable | Markers stay in the outbox |
+| Slow dependency | Redis command timeout 500ms, statement timeout 700ms, bounded pool |
+| Deployment stops a task | Readiness turns 503, sockets close with `1001`, workers finish jobs |
+
+Consistency is strong for live state in Redis and eventual for PostgreSQL.
+
+# 15. SOLID applied
+
+| Principle | Example |
+|---|---|
+| Single responsibility | `RedisOutbox`, `RedisMetrics` and `RedisCallStore` each change for one reason |
+| Open/closed | A new storage or repository implements a port; use cases stay unchanged |
+| Liskov substitution | `CachingApiClientRepository` replaces the plain repository transparently |
+| Interface segregation | `CallAdmission`, `LiveCallStore`, `PersistenceOutbox` and `MetricsReader` are separate |
+| Dependency inversion | Use cases receive ports through constructors; `src/main` wires them |
+
+Also used: separation of concerns, DRY (one E.164 rule shared by domain and schema), immutability, fail-fast configuration validation and least privilege.
+
+# 16. Scaling
+
+API instances are stateless apart from their open sockets and a short key cache. Workers scale by instance count; each runs 50 transition and 10 upload jobs at once. The limits are the single Redis primary, every API instance receiving every event, and growth of the `calls` table. Next steps would be sharded event channels, cluster-safe keys and monthly partitioning.
+
+# 17. Testing and delivery
+
+- Unit tests for the aggregate, use cases, authentication, tickets, schemas and file validation.
+- HTTP tests for status codes, error bodies, limits, logging and `ETag`.
+- Redis integration tests for parallel admission, idempotency and compare-and-set.
+- 49 tests in total. Tests for the later changes were written first; the rest were written after the code.
+- CI runs format, lint, typecheck, coverage, duplication, OpenAPI lint, dependency audit, CodeQL, Semgrep, gitleaks, Trivy and a Compose smoke test.
+- Releases: migrate, then canary or blue/green for the API with alarm rollback, and rolling updates for the worker.
+
+# 18. Verification and limits
 
 - Tests, lint and typecheck pass; an end-to-end run covered limits, WebSocket, upload and persistence against local Redis and PostgreSQL, with `moto` standing in for S3.
 - Local load test before compression and request logging were added (50 concurrent, two CPU cores): 99th percentile under 120 ms.
-- Docker Compose, the CI workflow and the AWS templates have not been run. The service is not deployed.
+- Docker Compose was run end to end: all services healthy, a call reached `COMPLETED`, and its recording was uploaded to S3Mock and returned as a signed URL.
+- The CI workflow and the AWS templates have not been verified. The service is not deployed.

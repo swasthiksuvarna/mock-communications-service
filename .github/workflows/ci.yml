@@ -21,6 +21,23 @@ jobs:
       - run: npx -y @redocly/cli@2 lint docs/openapi.yaml
       - run: npm audit --audit-level=moderate
 
+  migrations:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: comms, POSTGRES_PASSWORD: ci-only, POSTGRES_DB: comms }
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U comms" --health-interval 2s --health-retries 30
+    env:
+      DATABASE_URL: postgres://comms:ci-only@localhost:5432/comms
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.13' }
+      - run: pip install -r db/requirements.txt
+      - run: npm run migrate && alembic -c db/alembic.ini downgrade base && npm run migrate
+
   security:
     runs-on: ubuntu-latest
     permissions:

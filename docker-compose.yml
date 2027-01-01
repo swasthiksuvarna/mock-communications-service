@@ -25,30 +25,38 @@ services:
     <<: *app
     ports: ['127.0.0.1:3000:3000']
     depends_on:
-      migrate: { condition: service_completed_successfully }
+      bootstrap: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
 
   worker:
     <<: *app
     command: ['node', 'dist/main/worker.js']
     depends_on:
-      migrate: { condition: service_completed_successfully }
+      bootstrap: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
       s3: { condition: service_started }
 
   migrate:
+    build: ./db
+    image: mock-comms-migrate:local
+    environment:
+      DATABASE_URL: postgres://comms:${POSTGRES_PASSWORD:?}@postgres:5432/comms
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  bootstrap:
     <<: *app
     restart: 'no'
     healthcheck:
       disable: true
-    command: ['node', 'dist/main/migrate.js']
+    command: ['node', 'dist/main/bootstrap.js']
     environment:
       <<: *app-env
       DATABASE_URL: postgres://comms:${POSTGRES_PASSWORD:?}@postgres:5432/comms
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:?}
       SEED_API_KEY: ${SEED_API_KEY:?}
     depends_on:
-      postgres: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
 
   redis:
     image: redis:7-alpine

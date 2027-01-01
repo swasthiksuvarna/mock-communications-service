@@ -6,7 +6,7 @@ cluster, ALB with two target groups, task definitions, roles and a rollback alar
 ## Release order
 
 1. Build and scan the image, push with an immutable tag.
-2. Run `node dist/main/migrate.js` as a one-off task. A failure stops the release.
+2. Run the `db/` image (`alembic upgrade head`) and then `node dist/main/bootstrap.js` as one-off tasks. A failure stops the release.
 3. Update the stack. API: canary (10% for 10 minutes) or blue/green. Worker: rolling.
 
 ## Compatibility rules
@@ -30,4 +30,4 @@ Workers are not behind the load balancer, so a canary cannot split their traffic
 | `DATABASE_SSL` | `true` |
 
 Target group health check: `GET /ready` on port `3001`, reachable only from the load balancer.
-Rolling back code is safe under the rules above; `migrate down` drops data and is for development.
+Rolling back code is safe under the rules above; `alembic downgrade` drops data and is for development.
