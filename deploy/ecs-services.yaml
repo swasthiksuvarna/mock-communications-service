@@ -1,0 +1,67 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: API with ECS-native canary or blue/green and alarm rollback; worker with rolling updates.
+
+Parameters:
+  Cluster: { Type: String }
+  ApiTaskDefinition: { Type: String }
+  WorkerTaskDefinition: { Type: String }
+  Subnets: { Type: 'List<AWS::EC2::Subnet::Id>' }
+  SecurityGroup: { Type: 'AWS::EC2::SecurityGroup::Id' }
+  BlueTargetGroup: { Type: String }
+  GreenTargetGroup: { Type: String }
+  ProductionListenerRule: { Type: String }
+  LoadBalancerRole: { Type: String, Description: Role ECS assumes to shift ALB traffic }
+  RollbackAlarm: { Type: String, Description: CloudWatch alarm on 5xx rate or latency }
+  Strategy: { Type: String, Default: CANARY, AllowedValues: [CANARY, BLUE_GREEN] }
+
+Conditions:
+  IsCanary: !Equals [!Ref Strategy, CANARY]
+
+Resources:
+  ApiService:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref ApiTaskDefinition
+      DesiredCount: 2
+      LaunchType: FARGATE
+      DeploymentController: { Type: ECS }
+      DeploymentConfiguration:
+        Strategy: !Ref Strategy
+        BakeTimeInMinutes: 10
+        CanaryConfiguration: !If
+          - IsCanary
+          - { CanaryPercent: 10, CanaryBakeTimeInMinutes: 10 }
+          - !Ref AWS::NoValue
+        Alarms:
+          AlarmNames: [!Ref RollbackAlarm]
+          Enable: true
+          Rollback: true
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          Subnets: !Ref Subnets
+          SecurityGroups: [!Ref SecurityGroup]
+      LoadBalancers:
+        - ContainerName: api
+          ContainerPort: 3000
+          TargetGroupArn: !Ref BlueTargetGroup
+          AdvancedConfiguration:
+            AlternateTargetGroupArn: !Ref GreenTargetGroup
+            ProductionListenerRule: !Ref ProductionListenerRule
+            RoleArn: !Ref LoadBalancerRole
+
+  WorkerService:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref WorkerTaskDefinition
+      DesiredCount: 2
+      LaunchType: FARGATE
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+        DeploymentCircuitBreaker: { Enable: true, Rollback: true }
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          Subnets: !Ref Subnets
+          SecurityGroups: [!Ref SecurityGroup]

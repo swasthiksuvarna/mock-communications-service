@@ -1,0 +1,56 @@
+name: ci
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run check
+        env: { TEST_REDIS_URL: 'redis://localhost:6379/15' }
+      - run: npx -y jscpd@4 src
+      - run: npx -y @redocly/cli@2 lint docs/openapi.yaml
+      - run: npm audit --audit-level=moderate
+
+  security:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: github/codeql-action/init@v3
+        with: { languages: javascript-typescript }
+      - uses: github/codeql-action/analyze@v3
+      - run: pipx run semgrep scan --error --config p/typescript --config p/owasp-top-ten --config p/secrets
+      - run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest git /repo
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t mock-comms:local .
+      - run: >-
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest
+          image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed mock-comms:local
+      - name: Compose smoke test
+        run: |
+          sh scripts/generate-env.sh
+          docker compose up -d --build
+          . ./.env
+          curl --fail --retry 30 --retry-delay 2 --retry-all-errors \
+            -H "Authorization: Bearer $SEED_API_KEY" http://localhost:3000/metrics
+          curl --fail -H "Authorization: Bearer $SEED_API_KEY" -H 'Content-Type: application/json' \
+            -d '{"from":"+14155550100","to":"+14155550101"}' http://localhost:3000/calls
+      - if: failure()
+        run: docker compose logs

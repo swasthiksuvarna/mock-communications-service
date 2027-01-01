@@ -1,0 +1,170 @@
+openapi: 3.1.0
+info:
+  title: Mock Communications Service
+  version: 1.0.0
+  license: { name: Proprietary, identifier: LicenseRef-Proprietary }
+servers:
+  - url: http://localhost:3000
+security:
+  - apiKey: []
+tags:
+  - name: calls
+  - name: metrics
+paths:
+  /calls:
+    post:
+      operationId: createCall
+      tags: [calls]
+      summary: Initiate a call
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: false
+          schema: { type: string, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateCall' }
+            example: { from: '+14155550100', to: '+14155550101', metadata: { campaign: demo } }
+      responses:
+        '201':
+          description: Call accepted
+          headers:
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CallAccepted' }
+        '200':
+          description: Replay of an earlier request with the same Idempotency-Key
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CallAccepted' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '415': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /calls/{id}:
+    get:
+      operationId: getCall
+      tags: [calls]
+      summary: Fetch current call state
+      parameters:
+        - $ref: '#/components/parameters/CallId'
+      responses:
+        '200':
+          description: Current state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Call' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /calls/{id}/events:
+    get:
+      operationId: streamCallEvents
+      tags: [calls]
+      summary: WebSocket upgrade. Replays history, then streams live transitions.
+      security:
+        - apiKey: []
+        - ticket: []
+      parameters:
+        - $ref: '#/components/parameters/CallId'
+      responses:
+        '101': { description: 'Messages follow the StateChanged schema' }
+        '401': { description: Unauthorized }
+        '404': { description: Unknown call }
+        '429': { description: Too many failed authentications }
+        '503': { description: Connection limit reached }
+  /metrics:
+    get:
+      operationId: getMetrics
+      tags: [metrics]
+      summary: Service metrics
+      parameters:
+        - in: query
+          name: format
+          schema: { type: string, enum: [json, prometheus] }
+      responses:
+        '200':
+          description: Counters
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Metrics' }
+            text/plain:
+              schema: { type: string }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    apiKey: { type: http, scheme: bearer }
+    ticket: { type: apiKey, in: query, name: ticket }
+  parameters:
+    CallId:
+      in: path
+      name: id
+      required: true
+      schema: { type: string, format: uuid }
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: Rate limit exceeded }
+  schemas:
+    PhoneNumber:
+      type: string
+      pattern: '^\+[1-9]\d{6,14}$'
+    CreateCall:
+      type: object
+      required: [from, to]
+      additionalProperties: false
+      properties:
+        from: { $ref: '#/components/schemas/PhoneNumber' }
+        to: { $ref: '#/components/schemas/PhoneNumber' }
+        metadata: { type: object, description: Up to 4096 characters as JSON }
+    CallAccepted:
+      type: object
+      required: [call_id, websocket_url]
+      properties:
+        call_id: { type: string, format: uuid }
+        websocket_url: { type: string, format: uri }
+    CallStatus:
+      type: string
+      enum: [QUEUED, RINGING, ANSWERED, UNANSWERED, COMPLETED]
+    Call:
+      type: object
+      properties:
+        call_id: { type: string, format: uuid }
+        from: { $ref: '#/components/schemas/PhoneNumber' }
+        to: { $ref: '#/components/schemas/PhoneNumber' }
+        metadata: { type: object }
+        status: { $ref: '#/components/schemas/CallStatus' }
+        recording_url: { type: [string, 'null'], format: uri }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    StateChanged:
+      type: object
+      properties:
+        type: { type: string, const: call.state_changed }
+        call_id: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/CallStatus' }
+        occurred_at: { type: string, format: date-time }
+    Metrics:
+      type: object
+      properties:
+        total_calls: { type: integer }
+        active_calls: { type: integer }
+        cps: { type: integer }
+        uploads: { type: integer }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+        code: { type: string }
+        details: { type: object }

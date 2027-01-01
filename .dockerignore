@@ -1,0 +1,9 @@
+node_modules
+dist
+.env
+.git
+test
+coverage
+docs
+deploy
+.github
