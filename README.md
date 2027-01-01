@@ -56,10 +56,12 @@ src/domain          calling (Call aggregate, state machine) and access (API clie
 src/application     Use cases and ports.
 src/infrastructure  Redis, PostgreSQL, BullMQ, S3 adapters.
 src/interfaces      HTTP, WebSocket, queue workers.
-src/main            Composition roots: api, worker, migrate.
+src/main            Composition roots: api, worker, bootstrap.
 ```
 
 Dependencies point inwards.
+
+Diagrams: [docs/architecture.md](docs/architecture.md)
 
 ```
 POST /calls -> Lua: limits + create (atomic) -> delayed job
